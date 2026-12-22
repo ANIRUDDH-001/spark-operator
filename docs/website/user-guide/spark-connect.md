@@ -299,8 +299,9 @@ into the Spark Connect server pod and its executor pods using the
 (`controller.defaultPodLabels` and `controller.defaultPodAnnotations` in the
 Helm chart). Labels and annotations set in the `SparkConnect` resource or its
 pod templates take precedence over these global defaults when there are key
-conflicts. Keys with the `sparkoperator.k8s.io/` prefix are reserved by the
-operator and cannot be used as default labels or annotations.
+conflicts. Keys with the `sparkoperator.k8s.io/` prefix and the labels that Spark
+sets itself, such as `spark-role`, cannot be used as defaults. The defaults are
+added when a pod is created, so a running server keeps its labels and annotations.
 
 ## Troubleshoot
 

@@ -307,34 +307,7 @@ func (r *Reconciler) mutateConfigMap(_ context.Context, conn *v1alpha1.SparkConn
 		return fmt.Errorf("failed to set controller reference")
 	}
 
-	execTemplate := conn.Spec.Executor.Template.DeepCopy()
-	if execTemplate == nil {
-		execTemplate = &corev1.PodTemplateSpec{}
-	}
-
-	if len(r.options.DefaultPodLabels) > 0 {
-		if execTemplate.Labels == nil {
-			execTemplate.Labels = make(map[string]string)
-		}
-		for k, v := range r.options.DefaultPodLabels {
-			if _, exists := execTemplate.Labels[k]; !exists {
-				execTemplate.Labels[k] = v
-			}
-		}
-	}
-
-	if len(r.options.DefaultPodAnnotations) > 0 {
-		if execTemplate.Annotations == nil {
-			execTemplate.Annotations = make(map[string]string)
-		}
-		for k, v := range r.options.DefaultPodAnnotations {
-			if _, exists := execTemplate.Annotations[k]; !exists {
-				execTemplate.Annotations[k] = v
-			}
-		}
-	}
-
-	podTemplateData, err := yaml.Marshal(execTemplate)
+	podTemplateData, err := yaml.Marshal(r.withDefaultExecutorMetadata(conn).Spec.Executor.Template)
 	if err != nil {
 		return fmt.Errorf("failed to marshal executor pod template: %v", err)
 	}
@@ -343,6 +316,19 @@ func (r *Reconciler) mutateConfigMap(_ context.Context, conn *v1alpha1.SparkConn
 	}
 	cm.Data[ExecutorPodTemplateFileName] = string(podTemplateData)
 	return nil
+}
+
+// withDefaultExecutorMetadata returns conn with the operator-level default labels and annotations
+// added to its executor pod template. The ConfigMap that holds the template and the server
+// arguments that point to it must both be built from the result. conn is not modified.
+func (r *Reconciler) withDefaultExecutorMetadata(conn *v1alpha1.SparkConnect) *v1alpha1.SparkConnect {
+	if len(r.options.DefaultPodLabels) == 0 && len(r.options.DefaultPodAnnotations) == 0 {
+		return conn
+	}
+	conn = conn.DeepCopy()
+	conn.Spec.Executor.Template = util.PodTemplateWithDefaults(conn.Spec.Executor.Template,
+		common.Spark3DefaultExecutorContainerName, r.options.DefaultPodLabels, r.options.DefaultPodAnnotations)
+	return conn
 }
 
 // createOrUpdateServerPod creates or updates the server pod for the SparkConnect resource.
@@ -417,28 +403,9 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 				"serviceAccount", r.options.DefaultServiceAccount)
 		}
 
-		// Apply operator-level default pod labels and annotations.
-		if len(r.options.DefaultPodLabels) > 0 {
-			if pod.Labels == nil {
-				pod.Labels = make(map[string]string)
-			}
-			for k, v := range r.options.DefaultPodLabels {
-				if _, exists := pod.Labels[k]; !exists {
-					pod.Labels[k] = v
-				}
-			}
-		}
-
-		if len(r.options.DefaultPodAnnotations) > 0 {
-			if pod.Annotations == nil {
-				pod.Annotations = make(map[string]string)
-			}
-			for k, v := range r.options.DefaultPodAnnotations {
-				if _, exists := pod.Annotations[k]; !exists {
-					pod.Annotations[k] = v
-				}
-			}
-		}
+		// Add the operator-level default labels and annotations. This must also happen after the
+		// pod template has been copied, so that the values of the template take precedence.
+		util.AddDefaultMetadata(&pod.ObjectMeta, r.options.DefaultPodLabels, r.options.DefaultPodAnnotations)
 
 		// Add a default server container if not specified.
 		if len(pod.Spec.Containers) == 0 {
@@ -478,7 +445,7 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 		// environment; every generated option is passed as its own argument via
 		// "$@", so no user-supplied value is subject to shell interpretation.
 		container.Command = []string{"bash", "-c", sparkConnectServerEntrypointScript, sparkConnectServerProcessName}
-		args, err := buildStartConnectServerArgs(conn)
+		args, err := buildStartConnectServerArgs(r.withDefaultExecutorMetadata(conn))
 		if err != nil {
 			return fmt.Errorf("failed to build spark connection args: %v", err)
 		}

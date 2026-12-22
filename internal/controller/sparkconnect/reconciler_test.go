@@ -35,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1alpha1"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -391,6 +392,70 @@ var _ = Describe("mutateServerPod", func() {
 			}
 			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
 			Expect(pod.Spec.ServiceAccountName).To(Equal("spark-operator-spark"))
+		})
+
+		Context("with default pod labels and annotations", func() {
+			const templateFileConf = common.SparkKubernetesExecutorPodTemplateFile + "=/tmp/spark/" + ExecutorPodTemplateFileName
+
+			// reconcile returns the server pod and the executor pod template that Spark loads.
+			reconcile := func() (*corev1.Pod, *corev1.PodTemplateSpec) {
+				GinkgoHelper()
+				before := conn.DeepCopy()
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+				Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+				cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+				Expect(reconciler.mutateConfigMap(context.TODO(), conn, cm)).To(Succeed())
+				Expect(conn).To(Equal(before), "the SparkConnect must not be modified")
+
+				var template *corev1.PodTemplateSpec
+				Expect(yaml.Unmarshal([]byte(cm.Data[ExecutorPodTemplateFileName]), &template)).To(Succeed())
+				return pod, template
+			}
+
+			BeforeEach(func() {
+				reconciler.options.DefaultPodLabels = map[string]string{"team": "default", "env": "prod"}
+				reconciler.options.DefaultPodAnnotations = map[string]string{"note": "default"}
+			})
+
+			It("should reach the server and the executors without any pod template", func() {
+				pod, template := reconcile()
+				Expect(pod.Labels).To(And(HaveKeyWithValue("team", "default"), HaveKeyWithValue("env", "prod")))
+				Expect(pod.Annotations).To(HaveKeyWithValue("note", "default"))
+
+				Expect(pod.Spec.Containers[0].Args).To(ContainElement(templateFileConf))
+				Expect(template.Labels).To(Equal(map[string]string{"team": "default", "env": "prod"}))
+				Expect(template.Annotations).To(Equal(map[string]string{"note": "default"}))
+				Expect(template.Spec.Containers).To(HaveLen(1))
+				Expect(template.Spec.Containers[0].Name).To(Equal(common.Spark3DefaultExecutorContainerName))
+			})
+
+			It("should keep the values of the pod templates", func() {
+				metadata := metav1.ObjectMeta{Labels: map[string]string{"team": "a"}, Annotations: map[string]string{"note": "b"}}
+				conn.Spec.Server.Template = &corev1.PodTemplateSpec{ObjectMeta: *metadata.DeepCopy()}
+				conn.Spec.Executor.Template = &corev1.PodTemplateSpec{
+					ObjectMeta: *metadata.DeepCopy(),
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "custom", Image: "custom-image"}}},
+				}
+				pod, template := reconcile()
+				Expect(pod.Labels).To(And(HaveKeyWithValue("team", "a"), HaveKeyWithValue("env", "prod")))
+				Expect(pod.Annotations).To(HaveKeyWithValue("note", "b"))
+				Expect(template.Labels).To(Equal(map[string]string{"team": "a", "env": "prod"}))
+				Expect(template.Annotations).To(Equal(map[string]string{"note": "b"}))
+				Expect(template.Spec.Containers[0].Image).To(Equal("custom-image"))
+			})
+
+			It("should not replace the labels that the operator sets", func() {
+				reconciler.options.DefaultPodLabels = map[string]string{common.LabelSparkConnectName: "default"}
+				pod, _ := reconcile()
+				Expect(pod.Labels).To(HaveKeyWithValue(common.LabelSparkConnectName, conn.Name))
+			})
+
+			It("should not add a pod template when no defaults are configured", func() {
+				reconciler.options = Options{}
+				pod, template := reconcile()
+				Expect(template).To(BeNil())
+				Expect(pod.Spec.Containers[0].Args).NotTo(ContainElement(templateFileConf))
+			})
 		})
 	})
 })

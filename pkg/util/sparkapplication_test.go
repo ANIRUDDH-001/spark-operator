@@ -793,4 +793,42 @@ var _ = Describe("ApplyDefaultPodLabelsAndAnnotations", func() {
 			Expect(got.Spec.Executor.Template.Annotations).NotTo(HaveKey("ann1"))
 		})
 	})
+
+	Context("Without a pod template", func() {
+		It("Should add the container that Spark needs to load the template", func() {
+			got := util.ApplyDefaultPodLabelsAndAnnotations(newApp(), map[string]string{"label1": "value1"}, nil)
+			Expect(got.Spec.Driver.Template.Spec.Containers).To(Equal([]corev1.Container{{Name: common.SparkDriverContainerName}}))
+			Expect(got.Spec.Executor.Template.Spec.Containers).To(Equal([]corev1.Container{{Name: common.Spark3DefaultExecutorContainerName}}))
+		})
+
+		It("Should not create a template when the spec sets every default", func() {
+			app := newApp()
+			app.Spec.Driver.Labels = map[string]string{"label1": "app-value1"}
+			got := util.ApplyDefaultPodLabelsAndAnnotations(app, map[string]string{"label1": "value1"}, nil)
+			Expect(got.Spec.Driver.Template).To(BeNil())
+			Expect(got.Spec.Executor.Template).NotTo(BeNil())
+		})
+	})
+
+	Context("With a pod template", func() {
+		It("Should keep the values of the template and leave the application unchanged", func() {
+			app := newApp()
+			app.Spec.Driver.Template = &corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels:      map[string]string{"label1": "template-value1"},
+					Annotations: map[string]string{"ann1": "template-value1"},
+				},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "custom", Image: "custom-image"}}},
+			}
+			before := app.DeepCopy()
+
+			got := util.ApplyDefaultPodLabelsAndAnnotations(app,
+				map[string]string{"label1": "value1", "label2": "value2"},
+				map[string]string{"ann1": "value1", "ann2": "value2"})
+			Expect(got.Spec.Driver.Template.Labels).To(Equal(map[string]string{"label1": "template-value1", "label2": "value2"}))
+			Expect(got.Spec.Driver.Template.Annotations).To(Equal(map[string]string{"ann1": "template-value1", "ann2": "value2"}))
+			Expect(got.Spec.Driver.Template.Spec).To(Equal(before.Spec.Driver.Template.Spec))
+			Expect(app).To(Equal(before))
+		})
+	})
 })

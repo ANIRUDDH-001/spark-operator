@@ -189,42 +189,12 @@ func NewStartCommand() *cobra.Command {
 					return fmt.Errorf("failed parsing ingress-annotations JSON string from CLI: %v", err)
 				}
 			}
-			if defaultPodLabelsString != "" {
-				if err := json.Unmarshal([]byte(defaultPodLabelsString), &defaultPodLabels); err != nil {
-					return fmt.Errorf("failed parsing default-pod-labels JSON string from CLI: %v", err)
-				}
-				if errs := metav1validation.ValidateLabels(defaultPodLabels, field.NewPath("defaultPodLabels")); len(errs) > 0 {
-					return fmt.Errorf("invalid default-pod-labels: %v", errs)
-				}
-				sparkReservedLabels := []string{
-					common.LabelSparkRole,
-					common.LabelSparkApplicationSelector,
-					common.LabelSparkAppNameNative,
-					common.LabelSparkVersion,
-					common.LabelSparkExecutorID,
-					common.LabelSparkExecutorResourceProfileID,
-				}
-				for key := range defaultPodLabels {
-					if strings.HasPrefix(key, common.LabelAnnotationPrefix) {
-						return fmt.Errorf("invalid key %q in --default-pod-labels: keys with prefix %q are reserved by the operator", key, common.LabelAnnotationPrefix)
-					}
-					if slices.Contains(sparkReservedLabels, key) {
-						return fmt.Errorf("invalid key %q in --default-pod-labels: this label is reserved by Spark", key)
-					}
-				}
+			var err error
+			if defaultPodLabels, err = parseDefaultPodLabels(defaultPodLabelsString); err != nil {
+				return fmt.Errorf("invalid --default-pod-labels: %v", err)
 			}
-			if defaultPodAnnotationsString != "" {
-				if err := json.Unmarshal([]byte(defaultPodAnnotationsString), &defaultPodAnnotations); err != nil {
-					return fmt.Errorf("failed parsing default-pod-annotations JSON string from CLI: %v", err)
-				}
-				if errs := apivalidation.ValidateAnnotations(defaultPodAnnotations, field.NewPath("defaultPodAnnotations")); len(errs) > 0 {
-					return fmt.Errorf("invalid default-pod-annotations: %v", errs)
-				}
-				for key := range defaultPodAnnotations {
-					if strings.HasPrefix(key, common.LabelAnnotationPrefix) {
-						return fmt.Errorf("invalid key %q in --default-pod-annotations: keys with prefix %q are reserved by the operator", key, common.LabelAnnotationPrefix)
-					}
-				}
+			if defaultPodAnnotations, err = parseDefaultPodAnnotations(defaultPodAnnotationsString); err != nil {
+				return fmt.Errorf("invalid --default-pod-annotations: %v", err)
 			}
 
 			validPrecisions := []string{"nanos", "micros", "millis", "seconds", "minutes"}
@@ -699,4 +669,60 @@ func newSparkSubmitter(ctx context.Context) (sparkapplication.SparkApplicationSu
 
 	logger.Info("Using REST submitter service", "url", submitterServiceURL)
 	return submitter, nil
+}
+
+// sparkReservedPodLabels are the labels that Spark sets on its pods and does not allow to be overridden.
+var sparkReservedPodLabels = []string{
+	common.LabelSparkRole,
+	common.LabelSparkApplicationSelector,
+	common.LabelSparkAppNameNative,
+	common.LabelSparkVersion,
+	common.LabelSparkExecutorID,
+	common.LabelSparkExecutorResourceProfileID,
+}
+
+// parseDefaultPodLabels parses and validates the value of --default-pod-labels.
+func parseDefaultPodLabels(value string) (map[string]string, error) {
+	parsed, err := parseDefaultPodMetadata(value)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range sparkReservedPodLabels {
+		if _, exists := parsed[key]; exists {
+			return nil, fmt.Errorf("label %q is reserved by Spark", key)
+		}
+	}
+	return parsed, metav1validation.ValidateLabels(parsed, field.NewPath("labels")).ToAggregate()
+}
+
+// parseDefaultPodAnnotations parses and validates the value of --default-pod-annotations.
+func parseDefaultPodAnnotations(value string) (map[string]string, error) {
+	parsed, err := parseDefaultPodMetadata(value)
+	if err != nil {
+		return nil, err
+	}
+	return parsed, apivalidation.ValidateAnnotations(parsed, field.NewPath("annotations")).ToAggregate()
+}
+
+// parseDefaultPodMetadata parses a JSON object of strings. It rejects null values, which would
+// otherwise become empty strings, and keys with the prefix that the operator reserves.
+func parseDefaultPodMetadata(value string) (map[string]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	var raw map[string]*string
+	if err := json.Unmarshal([]byte(value), &raw); err != nil {
+		return nil, fmt.Errorf("failed to parse JSON object of strings: %v", err)
+	}
+	parsed := make(map[string]string, len(raw))
+	for k, v := range raw {
+		if v == nil {
+			return nil, fmt.Errorf("value of %q is null", k)
+		}
+		if strings.HasPrefix(k, common.LabelAnnotationPrefix) {
+			return nil, fmt.Errorf("key %q: prefix %q is reserved by the operator", k, common.LabelAnnotationPrefix)
+		}
+		parsed[k] = *v
+	}
+	return parsed, nil
 }

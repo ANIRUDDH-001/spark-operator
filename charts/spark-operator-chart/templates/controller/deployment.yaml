@@ -142,10 +142,10 @@ spec:
         - --default-service-account={{ . }}
         {{- end }}
         {{- with .Values.controller.defaultPodLabels }}
-        - --default-pod-labels={{ . | toJson }}
+        - {{ printf "--default-pod-labels=%s" (toJson .) | quote }}
         {{- end }}
         {{- with .Values.controller.defaultPodAnnotations }}
-        - --default-pod-annotations={{ . | toJson }}
+        - {{ printf "--default-pod-annotations=%s" (toJson .) | quote }}
         {{- end }}
         {{- if .Values.controller.driverPodDisruptionBudget.enable }}
         - --enable-driver-pdb=true
