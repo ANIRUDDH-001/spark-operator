@@ -293,6 +293,15 @@ the RAPIDS plugin separately if your workload needs it. See Spark's
 [resource allocation documentation](https://spark.apache.org/docs/latest/running-on-kubernetes.html#resource-allocation-and-configuration-overview)
 for discovery scripts and scheduling requirements.
 
+Cluster administrators can inject operator-level default labels and annotations
+into the Spark Connect server pod and its executor pods using the
+`--default-pod-labels` and `--default-pod-annotations` controller flags
+(`controller.defaultPodLabels` and `controller.defaultPodAnnotations` in the
+Helm chart). Labels and annotations set in the `SparkConnect` resource or its
+pod templates take precedence over these global defaults when there are key
+conflicts. Keys with the `sparkoperator.k8s.io/` prefix are reserved by the
+operator and cannot be used as default labels or annotations.
+
 ## Troubleshoot
 
 If the resource does not reach `Ready`:
