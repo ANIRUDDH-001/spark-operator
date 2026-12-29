@@ -1,0 +1,50 @@
+name: retry and suspend checks
+on:
+  push:
+    branches: [exp-3396]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [unit-test, go-lint]
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: 5960a4fade489ef7a35a27edfa097482cb8a793b, fetch-depth: 5}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: make ${{ matrix.target }}
+  breakages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: 5960a4fade489ef7a35a27edfa097482cb8a793b, fetch-depth: 5}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: each part of the fix taken out must fail a test
+        run: |
+          c=internal/controller/sparkapplication/controller.go
+          u=pkg/util/sparkapplication.go
+          missed=0
+          go test ./pkg/util/
+          go test ./internal/controller/sparkapplication/ -run TestSuspendAndResumeAfterFailedRun
+          check() { # name, file, package, test; the changed file is /tmp/x.go
+            if cmp -s /tmp/x.go "$2"; then echo "NOTHING CHANGED: $1"; missed=1; return; fi
+            echo "{\"Replace\":{\"$PWD/$2\":\"/tmp/x.go\"}}" > /tmp/o.json
+            go vet -overlay /tmp/o.json "$3" || { echo "DOES NOT BUILD: $1"; missed=1; return; }
+            if go test -overlay /tmp/o.json "$3" -run "$4" > /tmp/o.txt 2>&1; then echo "MISSED: $1"; missed=1
+            else echo "caught: $1"; grep -E "\[FAIL\]|--- FAIL" /tmp/o.txt | head -3; fi
+          }
+          n=$(grep -n 'case v1beta2.ApplicationStateSuspended:' $c | tail -1 | cut -d: -f1)
+          sed "$n,$((n+3))s/^.*status.TerminationTime = metav1.Time{}.*$//" $c > /tmp/x.go
+          check "termination time kept on suspend" $c ./internal/controller/sparkapplication/ TestSuspendAndResumeAfterFailedRun
+          sed 's/lastAttemptTime = app.Status.TerminationTime/_ = app.Status.TerminationTime/' $u > /tmp/x.go
+          check "count from the submission" $u ./pkg/util/ .
+          sed 's/if app.Status.TerminationTime.After(lastAttemptTime.Time) {/if true {/' $u > /tmp/x.go
+          check "old termination time not ignored" $u ./pkg/util/ .
+          exit $missed
